@@ -210,7 +210,7 @@ it directly for debugging or manual intervention.
 | `claim <N>` | Claim issue #N for the current session (label + race detection) |
 | `skip <N> "reason"` | Release claim on #N and mark it `replan` |
 | `add-dep <N> <M>` | Add `depends-on: #M` to issue #N; mark blocked if #M is open |
-| `check-blocked` | Unblock issues whose dependencies are all closed |
+| `check-blocked` | Unblock issues and PRs whose dependencies are all closed or merged |
 | `release-stale-claims [seconds]` | Release claims older than threshold (default 4h) |
 | `release-orphan-claims` | Release claims whose owning session UUID is not in `.pod/agents/` (no age threshold) |
 
@@ -221,6 +221,8 @@ it directly for debugging or manual intervention.
 | `create-pr <N> [--partial] ["title"]` | Open a PR for issue #N (enforces protected files) |
 | `claim-fix <N>` | Claim a broken PR for fixing (advisory, not strict lock) |
 | `close-pr <N> "reason"` | Close PR #N with a reason |
+| `pr-needs-owner <N> "request"` | Hand PR #N to the owner (`needs-owner`); repair sessions skip it |
+| `pr-blocked <N> <M> "why"` | Park PR #N behind open PR/issue #M (`depends-on: #M` + `blocked`); `check-blocked` unblocks it when #M lands |
 
 ### Planner lock
 
