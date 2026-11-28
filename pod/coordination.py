@@ -1808,8 +1808,8 @@ def _check_blocked_prs(ctx: CoordinationContext, client) -> None:
     """Unblock PRs parked by `pr-blocked` whose `depends-on: #M` blockers
     (recorded in the PR body) are all merged or closed. `gh issue list`
     does not return PRs, so they need their own listing. A `blocked` PR
-    without `depends-on` lines is left alone: the label was set by hand,
-    not by `pr-blocked`."""
+    without `depends-on` lines is an orphan, as for issues: the label is
+    removed so the PR becomes a repair candidate again."""
     r = client.gh_cli(
         "pr", "list", "--repo", ctx.repo, "--label", "blocked",
         "--state", "open", "--limit", "50", "--json", "number,body",
@@ -1822,6 +1822,18 @@ def _check_blocked_prs(ctx: CoordinationContext, client) -> None:
         deps = sorted({int(d) for d in
                        re.findall(r"depends-on: #(\d+)", body)})
         if not deps:
+            client.gh_cli("pr", "edit", str(num), "--repo", ctx.repo,
+                          "--remove-label", "blocked", timeout=15)
+            client.gh_cli(
+                "issue", "comment", str(num), "--repo", ctx.repo,
+                "--body",
+                "Orphan `blocked` removed: PR body has no `depends-on: #N` "
+                "lines, so the label could not be auto-cleared. Use "
+                "`coordination pr-blocked` to record the blocker.",
+                timeout=30,
+            )
+            print(f"Cleared orphan blocked on PR #{num} "
+                  "(no depends-on lines in body)")
             continue
         if not all(_dep_state(client, ctx.repo, d) in ("CLOSED", "MERGED")
                    for d in deps):

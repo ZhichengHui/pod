@@ -171,12 +171,14 @@ class CheckBlockedPrTests(unittest.TestCase):
         self.assertFalse(any(a[:2] == ("pr", "edit")
                              for a in _gh_argvs(client)))
 
-    def test_hand_set_blocked_pr_left_alone(self):
-        rc, _, client = _run(coordination.cmd_check_blocked, [],
-                             self._handler({}, body="no marker"))
+    def test_orphan_blocked_pr_cleared(self):
+        rc, out, client = _run(coordination.cmd_check_blocked, [],
+                               self._handler({}, body="no marker"))
         self.assertEqual(rc, 0)
-        self.assertFalse(any(a[:2] in (("pr", "edit"), ("issue", "comment"))
-                             for a in _gh_argvs(client)))
+        argvs = _gh_argvs(client)
+        self.assertTrue(any(a[:2] == ("pr", "edit") and "--remove-label" in a
+                            and "blocked" in a for a in argvs))
+        self.assertIn("Cleared orphan blocked on PR", out)
 
 
 class ParserReleaseTests(unittest.TestCase):
