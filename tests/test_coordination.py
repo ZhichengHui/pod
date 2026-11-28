@@ -1069,6 +1069,34 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             coordination.main([])
 
+    def test_help_prints_usage_without_github(self):
+        # `plan --help` once created an issue titled "--help".
+        for argv in (["--help"], ["-h"], ["help"], ["plan", "--help"],
+                     ["plan", "--label", "x", "-h"], ["claim", "--help"]):
+            with self.subTest(argv=argv):
+                with mock.patch.object(coordination, "_ensure_auth") as auth, \
+                        mock.patch.object(coordination, "_build_context") as bc, \
+                        mock.patch.object(gh, "get_client") as gc, \
+                        _capture_stdout() as out:
+                    rc = coordination.main(argv)
+                self.assertEqual(rc, 0)
+                self.assertIn("Usage: coordination", out.getvalue())
+                auth.assert_not_called()
+                bc.assert_not_called()
+                gc.assert_not_called()
+
+
+class PlanArgTests(unittest.TestCase):
+    def test_plan_rejects_option_like_title(self):
+        ctx = _make_ctx()
+        for argv in (["--bogus"], ["--label", "x", "--nope"], ["-v"]):
+            with self.subTest(argv=argv):
+                with mock.patch.object(gh, "get_client") as gc, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        coordination.cmd_plan(ctx, argv)
+                gc.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

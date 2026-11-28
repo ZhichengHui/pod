@@ -670,6 +670,9 @@ def cmd_plan(ctx: CoordinationContext, argv: list[str]) -> int:
     if i >= len(argv):
         die('usage: coordination plan [--label L] [--critical-path] "title"')
     title = argv[i]
+    if title.startswith("-"):
+        die(f"unknown option {title!r}; "
+            'usage: coordination plan [--label L] [--critical-path] "title"')
 
     client = gh.get_client()
 
@@ -2247,9 +2250,18 @@ _USAGE = (
 )
 
 
+_HELP_FLAGS = ("-h", "--help")
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         die(f"unknown command: \n{_USAGE}")
+    # Answer -h/--help anywhere before any GitHub call: no subcommand takes
+    # these as a value, and `plan --help` used to file an issue titled
+    # "--help".
+    if any(a in _HELP_FLAGS for a in argv) or argv[0] == "help":
+        print(_USAGE)
+        return 0
     cmd = argv[0]
     rest = list(argv[1:])
     handler = _COMMANDS.get(cmd)
