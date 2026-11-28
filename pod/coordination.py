@@ -1005,7 +1005,7 @@ def _rollup_pending(checks: list[dict]) -> bool:
     return False
 
 
-_PR_REPAIR_EXCLUDE = {"repair-claimed", "needs-owner"}
+_PR_REPAIR_EXCLUDE = {"repair-claimed", "needs-owner", "blocked"}
 
 
 def cmd_list_pr_repair(ctx: CoordinationContext, argv: list[str]) -> int:
@@ -1027,6 +1027,8 @@ def cmd_list_pr_repair(ctx: CoordinationContext, argv: list[str]) -> int:
         # `needs-owner`: the PR waits for an owner decision (for example a
         # change agents may not make); a repair session cannot help, so
         # listing it would dispatch repair sessions on it in a loop.
+        # `blocked`: the PR waits for another PR or issue to land
+        # (`coordination pr-blocked`); `check-blocked` clears it then.
         return any(l.get("name") in _PR_REPAIR_EXCLUDE
                    for l in (pr.get("labels") or []))
 
@@ -1205,6 +1207,10 @@ def cmd_claim_pr_repair(ctx: CoordinationContext, argv: list[str]) -> int:
         print(f"CLAIM FAILED: PR #{pr_num} waits for an owner decision "
               "(needs-owner).")
         return 1
+    if "blocked" in labels.strip().split(","):
+        print(f"CLAIM FAILED: PR #{pr_num} waits for another PR or issue "
+              "to land (blocked).")
+        return 1
 
     # Freeze the race-detect cutoff BEFORE posting so the layer's
     # rate-limit back-pressure (which can sleep up to 60s) can't push
@@ -1305,6 +1311,65 @@ def cmd_pr_needs_owner(ctx: CoordinationContext, argv: list[str]) -> int:
                   "--remove-label", "repair-claimed", timeout=15)
     print(f"PR #{pr_num} handed to the owner (needs-owner); "
           "repair claim released")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: pr-blocked
+# ---------------------------------------------------------------------------
+
+def cmd_pr_blocked(ctx: CoordinationContext, argv: list[str]) -> int:
+    """Park a repair-claimed PR behind another open PR or issue: the PR
+    fails only because it is stacked on the blocker, or because main fails
+    until the blocker lands. Records `depends-on: #M` in the PR body (the
+    same marker issues use, so `check-blocked` reads both), comments the
+    pointer, adds `blocked` (which keeps `list-pr-repair` and
+    `claim-pr-repair` off the PR) and releases `repair-claimed`.
+    `check-blocked` removes `blocked` once every blocker is closed or
+    merged."""
+    if len(argv) < 3:
+        die('usage: coordination pr-blocked N BLOCKER "why"')
+    pr_num, blocker, why = argv[0], argv[1].lstrip("#"), argv[2]
+    if not blocker.isdigit():
+        die(f"pr-blocked: blocker must be a PR or issue number, got {argv[1]!r}")
+    if blocker == str(pr_num):
+        die("pr-blocked: a PR cannot be blocked on itself")
+    client = gh.get_client()
+    sr = client.gh_cli(
+        "issue", "view", blocker, "--repo", ctx.repo,
+        "--json", "state", "--jq", ".state", timeout=15,
+    )
+    state = sr.stdout.strip() if sr.returncode == 0 else "UNKNOWN"
+    if state != "OPEN":
+        print(f"PR-BLOCKED FAILED: blocker #{blocker} is {state}, not open. "
+              "Merge main into the PR and repair it instead.")
+        return 1
+
+    r = client.gh_cli(
+        "pr", "view", pr_num, "--repo", ctx.repo,
+        "--json", "body", "--jq", ".body", timeout=15,
+    )
+    if r.returncode != 0:
+        print(f"PR-BLOCKED FAILED: could not read the body of PR #{pr_num}.")
+        return 1
+    body = r.stdout.rstrip("\n")
+    if not re.search(rf"depends-on: #{blocker}(?:[^0-9]|$)", body):
+        client.gh_cli("pr", "edit", pr_num, "--repo", ctx.repo,
+                      "--body", f"{body}\n\ndepends-on: #{blocker}",
+                      timeout=30)
+    comment = (f"**Blocked on #{blocker}** (repair session "
+               f"`{ctx.session_id}`)\n\n"
+               f"{why}\n\n"
+               f"Recorded `depends-on: #{blocker}` in the PR body. Repair "
+               "sessions skip this PR until the blocker is merged or closed; "
+               "`check-blocked` then removes `blocked` automatically.")
+    client.gh_cli("issue", "comment", pr_num, "--repo", ctx.repo,
+                  "--body", comment, timeout=30)
+    client.gh_cli("pr", "edit", pr_num, "--repo", ctx.repo,
+                  "--add-label", "blocked", timeout=15)
+    client.gh_cli("pr", "edit", pr_num, "--repo", ctx.repo,
+                  "--remove-label", "repair-claimed", timeout=15)
+    print(f"PR #{pr_num} blocked on #{blocker}; repair claim released")
     return 0
 
 
@@ -1727,7 +1792,63 @@ def cmd_check_blocked(ctx: CoordinationContext, argv: list[str]) -> int:
             client.gh_cli("issue", "edit", str(num), "--repo", ctx.repo,
                            "--remove-label", "blocked", timeout=15)
             print(f"Unblocked issue #{num} (all dependencies resolved)")
+    _check_blocked_prs(ctx, client)
     return 0
+
+
+def _dep_state(client, repo: str, num: int) -> str:
+    sr = client.gh_cli(
+        "issue", "view", str(num), "--repo", repo,
+        "--json", "state", "--jq", ".state", timeout=15,
+    )
+    return sr.stdout.strip() if sr.returncode == 0 else "UNKNOWN"
+
+
+def _check_blocked_prs(ctx: CoordinationContext, client) -> None:
+    """Unblock PRs parked by `pr-blocked` whose `depends-on: #M` blockers
+    (recorded in the PR body) are all merged or closed. `gh issue list`
+    does not return PRs, so they need their own listing. A `blocked` PR
+    without `depends-on` lines is an orphan, as for issues: the label is
+    removed so the PR becomes a repair candidate again."""
+    r = client.gh_cli(
+        "pr", "list", "--repo", ctx.repo, "--label", "blocked",
+        "--state", "open", "--limit", "50", "--json", "number,body",
+        timeout=30,
+    )
+    prs = _safe_json(r.stdout, default=[]) if r.returncode == 0 else []
+    for pr in (prs or []):
+        num = pr.get("number")
+        body = pr.get("body", "") or ""
+        deps = sorted({int(d) for d in
+                       re.findall(r"depends-on: #(\d+)", body)})
+        if not deps:
+            client.gh_cli("pr", "edit", str(num), "--repo", ctx.repo,
+                          "--remove-label", "blocked", timeout=15)
+            client.gh_cli(
+                "issue", "comment", str(num), "--repo", ctx.repo,
+                "--body",
+                "Orphan `blocked` removed: PR body has no `depends-on: #N` "
+                "lines, so the label could not be auto-cleared. Use "
+                "`coordination pr-blocked` to record the blocker.",
+                timeout=30,
+            )
+            print(f"Cleared orphan blocked on PR #{num} "
+                  "(no depends-on lines in body)")
+            continue
+        if not all(_dep_state(client, ctx.repo, d) in ("CLOSED", "MERGED")
+                   for d in deps):
+            continue
+        client.gh_cli("pr", "edit", str(num), "--repo", ctx.repo,
+                      "--remove-label", "blocked", timeout=15)
+        refs = ", ".join(f"#{d}" for d in deps)
+        client.gh_cli(
+            "issue", "comment", str(num), "--repo", ctx.repo,
+            "--body",
+            f"Unblocked: {refs} is merged or closed. Merge main into this "
+            "branch and re-run CI; the PR is a repair candidate again.",
+            timeout=30,
+        )
+        print(f"Unblocked PR #{num} (all blockers resolved)")
 
 
 # ---------------------------------------------------------------------------
@@ -2211,6 +2332,7 @@ _COMMANDS = {
     "claim-pr-repair": cmd_claim_pr_repair,
     "mark-pr-salvaged": cmd_mark_pr_salvaged,
     "pr-needs-owner": cmd_pr_needs_owner,
+    "pr-blocked": cmd_pr_blocked,
     "close-pr-unsalvageable": cmd_close_pr_unsalvageable,
     "list-unclaimed": cmd_list_unclaimed,
     "queue-depth": cmd_queue_depth,
@@ -2241,7 +2363,7 @@ _USAGE = (
     "Usage: coordination "
     "{orient|plan [--label L] [--critical-path]|create-pr|claim-fix|"
     "close-pr|list-pr-repair|list-replan|claim-pr-repair|mark-pr-salvaged|"
-    "pr-needs-owner|close-pr-unsalvageable|list-unclaimed [--label L]|queue-depth [L]|"
+    "pr-needs-owner|pr-blocked|close-pr-unsalvageable|list-unclaimed [--label L]|queue-depth [L]|"
     "critical-path-depth|claim|skip|needs-owner|add-dep|check-blocked|check-has-pr|"
     "release-stale-claims|release-orphan-claims|lock-planner|unlock-planner|lock-status|"
     "force-unlock-planner|return-to-human|check-return-to-human|"

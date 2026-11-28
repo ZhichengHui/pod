@@ -43,7 +43,25 @@ It adds `needs-owner`, so repair sessions skip the PR until the owner acts.
 Never end by only releasing the claim: the next dispatch would pick the same
 PR again.
 
+## Waiting for Another PR or Issue
+
+If the PR fails only because it waits for another open PR or issue (it is
+stacked on that PR's branch, or main fails until that PR lands), run
+`coordination pr-blocked <pr-number> <blocker-number> "<why>"`. It comments
+`Blocked on #<blocker>`, records the dependency, adds `blocked` and releases
+the claim; pod removes `blocked` automatically once the blocker is merged or
+closed.
+
+**Blocked or needs owner?** Before calling `pr-needs-owner`, check whether
+the failure comes from somewhere else: another open PR or main itself.
+Signs: the same check fails on main, or the PR is stacked on another PR's
+branch. If so, find the root PR or issue and run `pr-blocked` pointing at
+it. Only the root item that actually needs the owner gets `needs-owner`:
+if the root PR does not have `needs-owner` yet, put the owner request
+there (`pr-needs-owner <root> "..."`), not on the dependent PR. One owner
+decision means one `needs-owner` label.
+
 ## The Fix-or-Abandon Rule
 
-Exactly three terminal states: *salvaged*, *abandoned* or *needs owner*. No human tickets.
+Exactly four terminal states: *salvaged*, *abandoned*, *needs owner* or *blocked*. No human tickets.
 Complex conflicts become re-implementations via `replan`, not escalations.

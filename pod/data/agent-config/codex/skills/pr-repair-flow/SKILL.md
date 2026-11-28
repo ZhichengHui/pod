@@ -13,7 +13,7 @@ is not worth doing.
 
 ## Core Principle: Fix or Abandon
 
-Repair sessions have exactly three terminal outcomes:
+Repair sessions have exactly four terminal outcomes:
 
 1. **Salvaged** — you pushed a green PR and called `coordination mark-pr-salvaged`.
 2. **Abandoned** — you called `coordination close-pr-unsalvageable` after a
@@ -28,6 +28,23 @@ Repair sessions have exactly three terminal outcomes:
    Use it only when no change you are allowed to make can fix the PR;
    never end a session that found nothing to fix by only releasing the
    claim, or the next dispatch picks the same PR again.
+4. **Blocked** — the PR fails only because it waits for another open PR
+   or issue: it is stacked on that PR's branch, or main fails until that
+   PR lands. Call `coordination pr-blocked N M "<why>"` (M = the blocker).
+   It comments `Blocked on #M` on the PR, records `depends-on: #M` in the
+   PR body, adds `blocked` (repair sessions skip the PR) and releases
+   `repair-claimed`. Pod's `check-blocked` housekeeping removes `blocked`
+   once #M is merged or closed, and the PR becomes a repair candidate
+   again.
+
+**Blocked or needs owner?** Before calling `pr-needs-owner`, check whether
+the failure comes from somewhere else: another open PR or main itself.
+Signs: the same check fails on main, or the PR is stacked on another PR's
+branch. If so, find the root PR or issue and run `pr-blocked` pointing at
+it. Only the root item that actually needs the owner gets `needs-owner`:
+if the root PR does not have `needs-owner` yet, put the owner request
+there (`pr-needs-owner <root> "..."`), not on the dependent PR. One owner
+decision means one `needs-owner` label.
 
 **Repair sessions do not author `directive` issues.** The `directive`
 label flows top-down from the project owner; it is not a place agents
@@ -38,10 +55,11 @@ not human tickets. If verification keeps failing, abandon.
 
 | Command | Purpose |
 |---|---|
-| `coordination list-pr-repair` | Read-only list of PRs needing repair, priority-ordered (`conflict` > `failed` > `stuck`). Skips `repair-claimed` and `needs-owner` PRs. No label writes. |
-| `coordination claim-pr-repair N` | Adds `repair-claimed` label + comment, races detected via a short re-read. Fails if already claimed or another session won the race. |
+| `coordination list-pr-repair` | Read-only list of PRs needing repair, priority-ordered (`conflict` > `failed` > `stuck`). Skips `repair-claimed`, `needs-owner` and `blocked` PRs. No label writes. |
+| `coordination claim-pr-repair N` | Adds `repair-claimed` label + comment, races detected via a short re-read. Fails if already claimed, `needs-owner`, `blocked`, or another session won the race. |
 | `coordination mark-pr-salvaged N` | Clears `repair-claimed`, comments salvage summary. Call after a successful push. |
 | `coordination pr-needs-owner N "question"` | Comments the request on the PR, adds `needs-owner`, clears `repair-claimed`. For a PR only the owner can unblock. |
+| `coordination pr-blocked N M "why"` | Comments `Blocked on #M`, records `depends-on: #M` in the PR body, adds `blocked`, clears `repair-claimed`. For a PR that only waits for PR/issue #M; refused if #M is already closed or merged. |
 | `coordination close-pr-unsalvageable N "reason"` | Closes PR, adds `unsalvageable`, removes `has-pr` on linked issue, adds `replan`. |
 
 PR repair claims live in a namespace distinct from issue claims. Pod's
@@ -117,11 +135,19 @@ coordination mark-pr-salvaged <pr-number>
 Auto-merge (already set by `coordination create-pr`) will squash-merge the
 PR once the remote CI reports green. Exit the session.
 
+**If the PR only waits for another PR or issue** (it is stacked on that
+PR's branch, or the same check fails on main until that PR lands):
+```
+coordination pr-blocked <pr-number> <blocker-number> "<why>"
+```
+
 **If only the owner can unblock the PR** (the failing check needs a change
 agents may not make, or a decision outside the PR's scope):
 ```
 coordination pr-needs-owner <pr-number> "<what the owner must do, and why>"
 ```
+First rule out the blocked case above: `needs-owner` goes only on the
+root PR or issue that needs the owner, never on PRs that wait for it.
 
 **If verification fails after at most 3 fix → verify cycles:**
 ```
@@ -139,7 +165,7 @@ linked issue, and a future planner will read it when producing a replan.
 ## Step 7: Exit
 
 Don't poll CI. Don't wait for auto-merge. The session ends once you've
-either marked salvaged or closed unsalvageable.
+reached one of the four terminal outcomes.
 
 ## Labels You'll See
 
@@ -148,6 +174,9 @@ either marked salvaged or closed unsalvageable.
   claiming session dies.
 - `needs-owner` — set by `pr-needs-owner` (or by a feature session); the
   PR waits for the owner, and `list-pr-repair` / `claim-pr-repair` skip it.
+- `blocked` — set by `pr-blocked`; the PR waits for the PR or issue in
+  its `depends-on: #M` line. `list-pr-repair` / `claim-pr-repair` skip it,
+  and `check-blocked` removes it once every blocker is merged or closed.
 - `unsalvageable` — set by `close-pr-unsalvageable` on the PR for
   observability. Not functional.
 

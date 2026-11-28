@@ -2764,9 +2764,9 @@ def _parse_codex_jsonl_line(line: bytes, state: AgentState):
             if m2:
                 state.pr_number = int(m2.group(1))
             # Detect repair-claim release (mark-pr-salvaged / close-pr-unsalvageable /
-            # pr-needs-owner)
+            # pr-needs-owner / pr-blocked)
             m_rel = re.search(
-                r"coordination\s+(?:mark-pr-salvaged|close-pr-unsalvageable|pr-needs-owner)\s+(\d+)",
+                r"coordination\s+(?:mark-pr-salvaged|close-pr-unsalvageable|pr-needs-owner|pr-blocked)\s+(\d+)",
                 cmd,
             )
             if m_rel:
@@ -2834,11 +2834,11 @@ def _tool_detail(name: str, inp: dict, state: AgentState) -> str:
         if m:
             state.pr_number = int(m.group(1))
         # Repair-claim release: mark-pr-salvaged / close-pr-unsalvageable /
-        # pr-needs-owner
+        # pr-needs-owner / pr-blocked
         # clear the repair-claimed label, so we should clear our own tracking
         # as soon as we see the command fire.
         m_rel = re.search(
-            r"(?:^|&&\s*|;\s*)(?:\./)?coordination\s+(?:mark-pr-salvaged|close-pr-unsalvageable|pr-needs-owner)\s+(\d+)",
+            r"(?:^|&&\s*|;\s*)(?:\./)?coordination\s+(?:mark-pr-salvaged|close-pr-unsalvageable|pr-needs-owner|pr-blocked)\s+(\d+)",
             cmd,
         )
         if m_rel:
