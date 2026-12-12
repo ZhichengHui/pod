@@ -7,7 +7,7 @@ questions. Never ask for confirmation or approval. Just do the work.
 Each agent runs in its own git worktree on its own branch, coordinating
 via GitHub issues, labels, and PRs. The `coordination` script is already
 on your PATH — just run it directly (e.g. `coordination orient`,
-`coordination claim 42`). Do NOT search for it or try to locate it.
+`coordination claim 42`).
 
 Session UUID is available as `$POD_SESSION_ID`.
 
@@ -54,6 +54,6 @@ See your `/command` file and the relevant skill (`agent-worker-flow` or
 
 ## Off-limits Files
 
-Agents must not modify the project's top-level CLAUDE.md (`.claude/CLAUDE.md`)
-or roadmap file (`PLAN.md`). PRs touching these files are rejected by
-`coordination create-pr`. Update skills and commands instead.
+Agents must not modify the project's top-level CLAUDE.md or roadmap file
+(`PLAN.md`). `coordination create-pr` rejects PRs that touch a file in the
+project's `protected_files` (default: `PLAN.md`). Update skills and commands instead.
